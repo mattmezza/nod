@@ -127,7 +127,7 @@ checks its version, runs the isolated Xvfb/D-Bus smoke test, and creates
 `nod-X.Y.Z.tar.gz` with a SHA-256 sidecar.
 It then creates an annotated tag, pushes the commit and tag, and publishes a
 GitHub release containing both files. Release validation also needs `xvfb-run`,
-`xauth`, `dbus-run-session`, `gdbus`, `dbus-send`, and `xrdb`.
+`xauth`, `dbus-run-session`, `gdbus`, `dbus-send`, `xrdb`, and `xwininfo`.
 
 When the release is published, GitHub Actions builds the tagged commit on
 Linux x86_64 and ARM64. It checks both executables for dynamic dependencies,
@@ -148,7 +148,10 @@ With `use_xresources = 1` (default) nod reads, per urgency
 | secondary text | `nod.muted` | `*.color8` |
 | fonts | `nod.font`, `nod.monoFont` | `[theme]` in `config.ini` |
 
-Font sizes in points are resolved at `Xft.dpi` (96 when unset), like Xft.
+Nod uses the X11 session's `Xft.dpi` for point-sized fonts and notification
+geometry, even with X resource theming disabled. Layout dimensions are logical
+pixels at 96 DPI. For example, a width of 500 uses 750 screen pixels at 144 DPI.
+Set `pixelsize=` in a font pattern to specify a font size in screen pixels.
 Accent, text and muted colours are nudged towards the foreground until they
 reach `min_contrast` against the card, so arbitrary palettes stay readable;
 critical cards are tinted with their accent (`critical_tint`).
@@ -171,9 +174,9 @@ nod.monoFont:        JetBrains Mono:size=10
 nod.accent.critical: #cc241d
 ```
 
-nod polls the resource database every `xresources_poll_ms` (default 2000)
-and repaints when it changes; `xresources_poll_ms = 0` disables polling,
-then use `killall -USR1 nod`.
+Nod checks the resource database every `xresources_poll_ms` (default 2000)
+and applies DPI and theme changes to visible cards. Set `xresources_poll_ms = 0`
+to disable polling and use `killall -USR1 nod` to reload.
 
 ## Run
 

@@ -115,7 +115,7 @@ or
 .It Sy SIGINT , SIGTERM
 Clean up windows, release the D-Bus name, exit.
 .It Sy SIGUSR1
-Reload colors and font from X resources.
+Reload DPI, colors, and fonts from X resources.
 .El
 .Sh FILES
 .Bl -tag -width Ds
@@ -146,6 +146,16 @@ blur-background-exclude = [ "class_g = 'nod'" ];
 rounded-corners-exclude = [ "class_g = 'nod'" ];
 .Ed
 .Sh X RESOURCES
+.Nm
+uses the X11 session's
+.Sy Xft.dpi
+for point-sized fonts and notification geometry.
+Layout dimensions are logical pixels at 96 DPI, with 96 DPI as the default
+if the resource is unset.
+Use
+.Li pixelsize=
+in a font pattern to specify a font size in screen pixels.
+.Pp
 When
 .Sy use_xresources
 is enabled in
@@ -191,14 +201,13 @@ Because of the fallbacks, a palette generated from the wallpaper
 .Nm
 without any nod-specific entries.
 .Pp
-When
-.Sy use_xresources
-is enabled, nod polls the X resource database every
+.Nm
+polls the X resource database every
 .Sy xresources_poll_ms
-milliseconds and reloads colors and font automatically.
+milliseconds and applies DPI and theme changes to visible cards.
 Set
 .Sy xresources_poll_ms
-to 0 to disable polling; send
+to 0 to disable polling, then send
 .Sy SIGUSR1
 to force a reload.
 .Pp

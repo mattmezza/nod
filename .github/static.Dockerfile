@@ -6,7 +6,7 @@ RUN apk add --no-cache \
     libxi-dev libxi-static libxfixes-dev libxrandr-dev libxrender-dev \
     freetype-dev freetype-static libpng-static brotli-static expat-dev expat-static \
     bzip2-static zlib-static \
-    dbus font-dejavu glib xauth xrdb xvfb-run
+    dbus font-dejavu glib xauth xrdb xwininfo xvfb-run
 
 ENV PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
 

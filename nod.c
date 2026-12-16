@@ -6,6 +6,7 @@
  * override-redirect window shaped to the cards.
  */
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -39,6 +40,8 @@
 #define LEN(x)       (sizeof(x) / sizeof((x)[0]))
 #define MAX_ACTIONS  3
 #define HISTORY_LIMIT 50
+#define BASE_DPI     96.0
+#define MAX_RENDER_WIDTH 16384 /* CUI's SDL3 renderer limit */
 #define BUS_NAME     "org.freedesktop.Notifications"
 #define OBJ_PATH     "/org/freedesktop/Notifications"
 #define IFACE        "org.freedesktop.Notifications"
@@ -98,7 +101,9 @@ static volatile sig_atomic_t reload;
 static UrgencyColors   pal[3];
 static cui_color       muted;
 static char           *font_name, *mono_name;   /* effective fontconfig patterns */
-static double          dpi = 96;                /* Xft.dpi, as Xft would use */
+static double          dpi;
+static float           scale;
+static int             card_width;
 
 /* CUI */
 static cui_font       *ui_font;
@@ -171,6 +176,19 @@ ms_since(const struct timespec *t)
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	return (now.tv_sec - t->tv_sec) * 1000L + (now.tv_nsec - t->tv_nsec) / 1000000L;
+}
+
+static float
+scaled(float pixels)
+{
+	return pixels * scale;
+}
+
+static int
+scaled_width(int monitor_width)
+{
+	float available = fmaxf(1, monitor_width - lroundf(scaled(cfg.gap_x)));
+	return (int)lroundf(fminf(scaled(cfg.width), fminf(available, MAX_RENDER_WIDTH)));
 }
 
 static int
@@ -392,13 +410,26 @@ readable(cui_color c, cui_color bg, cui_color fg, float min)
 	return fg;
 }
 
+static double
+session_dpi(XrmDatabase db)
+{
+	const char *value = xres(db, "Xft.dpi", NULL);
+	if (!value) return BASE_DPI;
+	char *end;
+	double dpi = strtod(value, &end);
+	if (end == value) return BASE_DPI;
+	while (isspace((unsigned char)*end)) end++;
+	return !*end && dpi >= BASE_DPI / 2 && dpi <= BASE_DPI * 8 ? dpi : BASE_DPI;
+}
+
 static void
 theme_load(void)
 {
 	static const char *accent_fallback[] = { "nod.color8", "nod.color4", "nod.color1" };
-	char *rm = cfg.use_xresources ? get_resource_manager() : NULL;
-	XrmDatabase db = rm ? XrmGetStringDatabase(rm) : NULL;
-	free(rm);
+	XrmDatabase resources = xrm_last ? XrmGetStringDatabase(xrm_last) : NULL;
+	XrmDatabase db = cfg.use_xresources ? resources : NULL;
+	dpi = session_dpi(resources);
+	scale = (float)(dpi / BASE_DPI);
 
 	for (int i = 0; i < 3; i++) {
 		char bg[64], fg[64], ac[64], bd[64];
@@ -422,19 +453,18 @@ theme_load(void)
 	}
 	muted = readable(muted, pal[1].bg, pal[1].fg, cfg.min_contrast);
 
-	const char *d = xres(db, "Xft.dpi", NULL);
-	dpi = d && atof(d) > 0 ? atof(d) : 96;
-
 	const char *f;
 	free(font_name);
 	free(mono_name);
 	font_name = estrdup((f = xres(db, "nod.font", NULL)) ? f : cfg.font);
 	mono_name = estrdup((f = xres(db, "nod.monoFont", NULL)) ? f : cfg.mono_font);
 
-	if (db) XrmDestroyDatabase(db);
+	if (resources) XrmDestroyDatabase(resources);
 
-	/* Only button focus/selection tokens are taken from the CUI theme. */
 	theme = cui_theme_dark();
+	/* CUI sizes button padding, icons, and height from its theme font size. */
+	theme.font_size *= scale;
+	theme.radius *= scale;
 	theme.background = pal[1].bg;
 	theme.text       = pal[1].fg;
 	theme.muted      = muted;
@@ -500,6 +530,9 @@ host_destroy(void)
 	cui_font_close(ui_font);
 	ui = NULL; host = NULL; ui_font = NULL; sdl_win = NULL; xwin = 0;
 	shown = 0;
+	pointer_x = pointer_y = -1;
+	drag = NULL;
+	dragging = 0;
 }
 
 static void
@@ -525,8 +558,9 @@ host_create(void)
 		SDL_ResetHint(SDL_HINT_VIDEO_X11_VISUALID);
 	}
 
+	card_width = scaled_width(DisplayWidth(dpy, screen));
 	ui_font = fonts_open();
-	host = cui_sdl3_create("nod", cfg.width, 100, ui_font);
+	host = cui_sdl3_create("nod", card_width, 100, ui_font);
 	if (!host) die("cannot create SDL3 window: %s", cui_sdl3_error());
 
 	/* cui_sdl3 owns the only SDL window; turn it into an unmanaged popup. */
@@ -551,7 +585,7 @@ host_create(void)
 	XSync(dpy, False);
 
 	ui = cui_create((cui_config){
-		.width = cfg.width, .height = 100,
+		.width = card_width, .height = 100,
 		.measure = cui_font_measure,
 		.measure_styled = cui_font_measure_styled,
 		.text_geometry = cui_font_text_geometry,
@@ -569,6 +603,19 @@ theme_reload(void)
 	char *of = estrdup(font_name), *om = estrdup(mono_name);
 	double odpi = dpi;
 	theme_load();
+	if (odpi != dpi) {
+		float ratio = (float)(dpi / odpi);
+		for (int i = 0; i < MAX_NOTIFS; i++) {
+			Notif *n = &notifs[i];
+			if (!n->active) continue;
+			n->h *= ratio;
+			n->hcur *= ratio;
+			n->inset *= ratio;
+			n->x *= ratio;
+			n->y *= ratio;
+			n->swipe = 0;
+		}
+	}
 	if (strcmp(of, font_name) || strcmp(om, mono_name) || odpi != dpi) {
 		/* glyph caches are bound to the font: rebuild the host */
 		host_destroy();
@@ -579,12 +626,10 @@ theme_reload(void)
 }
 
 static void
-check_xrm_change(void)
+check_xrm_change(int force)
 {
-	if (!cfg.use_xresources || cfg.xresources_poll_ms <= 0)
-		return;
 	char *cur = get_resource_manager();
-	if ((cur == NULL) != (xrm_last == NULL) || (cur && strcmp(cur, xrm_last))) {
+	if (force || (cur == NULL) != (xrm_last == NULL) || (cur && strcmp(cur, xrm_last))) {
 		free(xrm_last);
 		xrm_last = cur;
 		theme_reload();
@@ -622,7 +667,7 @@ set_shape(int w, int h)
 		if (!n->active || n->op < .05f) continue;
 		int x = (int)lroundf(n->rect.x), y = (int)lroundf(n->rect.y);
 		int cw = (int)lroundf(n->rect.w), ch = (int)lroundf(n->rect.h);
-		int r = cfg.border_radius, d;
+		int r = (int)lroundf(scaled(cfg.border_radius)), d;
 		if (r > cw / 2) r = cw / 2;
 		if (r > ch / 2) r = ch / 2;
 		d = 2 * r;
@@ -852,7 +897,7 @@ rel_time(const Notif *n, char *buf, size_t sz)
 static void
 hline(cui_context *c, cui_color col)
 {
-	cui_begin_box(c, 0, (cui_box){ .width = -1, .height = 1, .background = col });
+	cui_begin_box(c, 0, (cui_box){ .width = -1, .height = scaled(1), .background = col });
 	cui_end_box(c);
 }
 
@@ -897,19 +942,21 @@ card(Notif *n, int idx)
 	cui_push_id(ui, key);
 	/* outer: animated frame (position, height, inset, opacity), clips content */
 	cui_begin_absolute_box(ui, cui_id_from(ui, "card"), (cui_box){
-		.radius = cfg.border_radius, .clip = true,
-		.background = p->bg, .border = p->accent, .border_width = cfg.show_border ? cfg.border_width : 0,
+		.radius = scaled(cfg.border_radius), .clip = true,
+		.background = p->bg, .border = p->accent,
+		.border_width = cfg.show_border ? scaled(cfg.border_width) : 0,
 		.opacity = n->op, .custom_opacity = true }, n->rect);
 	/* body: always laid out at full width so its natural height is stable */
 	cui_id bid = cui_id_from(ui, "body");
-	cui_begin_box(ui, bid, (cui_box){ .width = cfg.width, .padding = cfg.padding, .gap = 10,
+	float padding = fminf(scaled(cfg.padding), (card_width - 1) / 2.f);
+	cui_begin_box(ui, bid, (cui_box){ .width = card_width, .padding = padding, .gap = scaled(10),
 	                                  .opacity = n->cop, .custom_opacity = true });
 
 	/* header: ● app • urgency ............ 2m ago */
 	if (cfg.show_app || cfg.show_urgency || cfg.show_time) {
-		cui_begin_box(ui, 0, (cui_box){ .width = -1, .row = true, .gap = 6,
+		cui_begin_box(ui, 0, (cui_box){ .width = -1, .row = true, .gap = scaled(6),
 		                                .align_y = CUI_ALIGN_CENTER });
-		cui_begin_box(ui, 0, (cui_box){ .width = 8, .height = 8, .radius = 4,
+		cui_begin_box(ui, 0, (cui_box){ .width = scaled(8), .height = scaled(8), .radius = scaled(4),
 		                                .background = p->accent });
 		cui_end_box(ui);
 		if (cfg.show_app)
@@ -931,8 +978,8 @@ card(Notif *n, int idx)
 	}
 
 	/* content */
-	float inner = cfg.width - 2 * cfg.padding; /* fixed width so text wraps */
-	cui_begin_box(ui, 0, (cui_box){ .width = inner, .gap = 4 });
+	float inner = card_width - 2 * padding; /* fixed width so text wraps */
+	cui_begin_box(ui, 0, (cui_box){ .width = inner, .gap = scaled(4) });
 	if (n->summary[0])
 		cui_text_paragraph_colored(ui, cui_string(n->summary), roundf(font_px * 1.08f), p->fg, 0,
 		                           (cui_text_style){ .weight = CUI_TEXT_WEIGHT_BOLD }, true, NULL, 0);
@@ -950,7 +997,7 @@ card(Notif *n, int idx)
 	if (((cfg.action_buttons || n->dnd_notice) && n->nactions) || cfg.dismiss_button) {
 		if (cfg.divider_bottom)
 			hline(ui, divider);
-		cui_begin_box(ui, 0, (cui_box){ .width = -1, .row = true, .gap = 4,
+		cui_begin_box(ui, 0, (cui_box){ .width = -1, .row = true, .gap = scaled(4),
 		                                .align_y = CUI_ALIGN_CENTER });
 		for (int i = 0; (cfg.action_buttons || n->dnd_notice) && i < n->nactions; i++) {
 			char akey[16];
@@ -1046,7 +1093,7 @@ track_pointer(const int *idx, int n)
 			pointer_x = v->x; pointer_y = v->y;
 			if (drag) {
 				drag->swipe = toward_exit(v->x - drag_x0);
-				if (fabsf(drag->swipe) > 6) dragging = 1;
+				if (fabsf(drag->swipe) > scaled(6)) dragging = 1;
 			}
 			break;
 		case CUI_EVENT_POINTER_DOWN:
@@ -1062,7 +1109,7 @@ track_pointer(const int *idx, int n)
 			if (!drag) break;
 			if (dragging) {
 				cui_cancel_event_activation(ui, e); /* a swipe is not a click */
-				if (fabsf(drag->swipe) > cfg.width * cfg.swipe_threshold) {
+				if (fabsf(drag->swipe) > card_width * cfg.swipe_threshold) {
 					dismiss((int)(drag - notifs), 2);
 				}
 			} else if (!cfg.action_buttons) {
@@ -1073,9 +1120,9 @@ track_pointer(const int *idx, int n)
 			break;
 		case CUI_EVENT_SCROLL: /* touchpad two-finger swipe */
 			if (fabsf(v->dx) <= fabsf(v->dy) || !(c = hit(idx, n, v->x, v->y))) break;
-			c->swipe = toward_exit(c->swipe - v->dx * (v->scroll_precise ? 1 : 40));
+			c->swipe = toward_exit(c->swipe - v->dx * (v->scroll_precise ? 1 : scaled(40)));
 			clock_gettime(CLOCK_MONOTONIC, &c->swipe_t);
-			if (fabsf(c->swipe) > cfg.width * cfg.swipe_threshold) {
+			if (fabsf(c->swipe) > card_width * cfg.swipe_threshold) {
 				dismiss((int)(c - notifs), 2);
 			}
 			break;
@@ -1102,10 +1149,11 @@ update(const int *idx, int n, float dt)
 	float off = 0, total = 0, front_h = 0;
 	int depth = 0, top = cfg.position == TOP_LEFT || cfg.position == TOP_RIGHT;
 	int enter_dir = exit_side();
+	float stack_gap = scaled(cfg.stack_gap), peek = scaled(cfg.peek);
 
 	for (int k = 0; k < n; k++) {
 		Notif *c = &notifs[idx[k]];
-		total += c->h + cfg.stack_gap;
+		total += c->h + stack_gap;
 		if (!c->closing && !front_h) front_h = c->h;
 	}
 
@@ -1117,10 +1165,10 @@ update(const int *idx, int n, float dt)
 
 		if (expanded) {
 			ty = off;
-			off += (c->h + cfg.stack_gap) * c->vis;
+			off += (c->h + stack_gap) * c->vis;
 		} else {
-			ty = d * cfg.peek;
-			tin = d * cfg.peek;
+			ty = d * peek;
+			tin = d * peek;
 			if (depth > 0) {
 				th = front_h;     /* behind cards show only their bottom edge */
 				tcop = 0;
@@ -1131,13 +1179,13 @@ update(const int *idx, int n, float dt)
 
 		int swiping = c == drag || ms_since(&c->swipe_t) < 200;
 		if (!swiping) c->swipe = 0;
-		if (c->closing) { tx = c->exit_dir * (float)cfg.width; top_ = 0; }
+		if (c->closing) { tx = c->exit_dir * (float)card_width; top_ = 0; }
 		else            tx = c->swipe;
 
 		if (c->fresh && c->h > 0) {  /* first layout: start just off the edge */
 			c->fresh = 0;
 			c->y = ty; c->hcur = th; c->inset = tin; c->cop = tcop;
-			c->x = enter_dir * cfg.width * .35f; c->op = 0; c->vis = 0;
+			c->x = enter_dir * card_width * .35f; c->op = 0; c->vis = 0;
 		}
 		if (swiping && !c->closing) c->x = tx; /* follow the finger exactly */
 		if (!c->fresh) {
@@ -1155,8 +1203,8 @@ update(const int *idx, int n, float dt)
 	for (int k = 0; k < n; k++) {
 		Notif *c = &notifs[idx[k]];
 		float ry = top ? c->y : H - c->y - c->hcur;
-		float in = roundf(c->inset);
-		c->rect = (cui_rect){ roundf(in + c->x), roundf(ry), cfg.width - 2 * in,
+		float in = fminf(roundf(c->inset), (card_width - 1) / 2.f);
+		c->rect = (cui_rect){ roundf(in + c->x), roundf(ry), card_width - 2 * in,
 		                      c->fresh ? 0 : roundf(c->hcur) };
 	}
 	return H > 1 ? H : 1;
@@ -1189,6 +1237,14 @@ render(void)
 	int n = sorted(idx);
 	if (!n) { hide(); animating = 0; return; }
 
+	static int mx, my, mw, mh;
+	static struct timespec mon_t;
+	if (!shown || ms_since(&mon_t) > 1000) { /* X round trips: not every frame */
+		get_focused_monitor(&mx, &my, &mw, &mh);
+		mon_t = now;
+	}
+	card_width = scaled_width(mw);
+
 	/* hover expands the deck; it folds back shortly after the pointer leaves */
 	int live = count_active(), hovered = hit(idx, n, pointer_x, pointer_y) != NULL;
 	if (hovered || drag) {
@@ -1207,10 +1263,10 @@ render(void)
 	 * lay out again (without advancing time) until heights are stable */
 	for (int pass = 0; pass < 3; pass++) {
 		H = update(idx, n, pass ? 0 : dt);
-		if (!cui_begin_frame(ui, cfg.width, H, pass ? 0 : dt)) return;
+		if (!cui_begin_frame(ui, card_width, H, pass ? 0 : dt)) return;
 		if (!pass)
 			track_pointer(idx, n);
-		cui_begin_box(ui, rid, (cui_box){ .width = cfg.width, .height = H,
+		cui_begin_box(ui, rid, (cui_box){ .width = card_width, .height = H,
 		                                  .fixed_width = true, .fixed_height = true });
 		for (int k = n - 1; k >= 0; k--) /* back to front */
 			card(&notifs[idx[k]], idx[k]);
@@ -1230,16 +1286,12 @@ render(void)
 		if (!changed) break;
 	}
 	/* size and place the window, then paint */
-	static int mx, my, mw, mh;
-	static struct timespec mon_t;
-	if (!shown || ms_since(&mon_t) > 1000) { /* X round trips: not every frame */
-		get_focused_monitor(&mx, &my, &mw, &mh);
-		mon_t = now;
-	}
-	int w = cfg.width, h = (int)H;
+	int w = card_width, h = (int)H;
+	int gap_x = (int)fminf(lroundf(scaled(cfg.gap_x)), mw - w);
+	int gap_y = (int)lroundf(scaled(cfg.gap_y));
 	int top = cfg.position == TOP_LEFT || cfg.position == TOP_RIGHT;
-	int x = (cfg.position == TOP_LEFT || cfg.position == BOTTOM_LEFT) ? mx + cfg.gap_x : mx + mw - cfg.gap_x - w;
-	int y = top ? my + cfg.gap_y : my + mh - cfg.gap_y - h;
+	int x = (cfg.position == TOP_LEFT || cfg.position == BOTTOM_LEFT) ? mx + gap_x : mx + mw - gap_x - w;
+	int y = top ? my + gap_y : my + mh - gap_y - h;
 	if (x != win_x || y != win_y || w != win_w || h != win_h || !shown) {
 		/* one atomic request for the server (no half-moved frame on screen),
 		 * then the same geometry through SDL so its cached size, used by the
@@ -1884,7 +1936,7 @@ main(int argc, char *argv[])
 	if (!FcInit()) die("cannot initialise fontconfig");
 
 	settings_load(dpy, DefaultColormap(dpy, screen));
-	xrm_last = cfg.use_xresources ? get_resource_manager() : NULL;
+	xrm_last = get_resource_manager();
 	theme_load();
 	host_create();
 	dbus_init();
@@ -1913,11 +1965,11 @@ main(int argc, char *argv[])
 
 		if (reload) {
 			reload = 0;
-			theme_reload();
-		}
-		if (cfg.xresources_poll_ms > 0 && ms_since(&last_xrm) >= cfg.xresources_poll_ms) {
 			clock_gettime(CLOCK_MONOTONIC, &last_xrm);
-			check_xrm_change();
+			check_xrm_change(1);
+		} else if (cfg.xresources_poll_ms > 0 && ms_since(&last_xrm) >= cfg.xresources_poll_ms) {
+			clock_gettime(CLOCK_MONOTONIC, &last_xrm);
+			check_xrm_change(0);
 		}
 
 		long next_ms = -1;
