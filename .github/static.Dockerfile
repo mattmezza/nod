@@ -1,4 +1,5 @@
-FROM alpine:3.23
+ARG ALPINE_IMAGE=alpine:3.23
+FROM ${ALPINE_IMAGE}
 
 RUN apk add --no-cache \
     binutils build-base ca-certificates cmake curl gperf meson ninja pkgconf python3 \

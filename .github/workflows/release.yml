@@ -3,12 +3,21 @@ name: Release binaries
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to rebuild
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-assets-${{ github.event.release.id }}
+  group: release-assets-${{ github.event.release.tag_name || inputs.tag }}
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
   build:
@@ -26,19 +35,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          path: release-source
+          persist-credentials: false
       - name: Build and test
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          docker build -t nod-static-build - < .github/static.Dockerfile
+          docker build --build-arg ALPINE_IMAGE=mirror.gcr.io/library/alpine:3.23 \
+            -t nod-static-build - < .github/static.Dockerfile
           mkdir -p dist
-          docker run --rm --volume "$PWD:/src:ro" --volume "$PWD/dist:/dist" nod-static-build \
+          docker run --rm --volume "$PWD/release-source:/src:ro" --volume "$PWD/dist:/dist" nod-static-build \
             sh -ec '
               cp -R /src /tmp/nod-src
               cd /tmp/nod-src
               sh scripts/build-static.sh "$@"
               cp nod-linux-*.tar.gz* /dist/
-            ' sh "$GITHUB_REF_NAME" "$ARCH"
+            ' sh "$RELEASE_TAG" "$ARCH"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: nod-${{ matrix.arch }}
@@ -59,5 +74,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             nod-linux-{x86_64,aarch64}.tar.gz{,.sha256}
