@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.1
+
+- Scale notification cards, controls, spacing, and point-sized text to the
+  X11 session's `Xft.dpi`. Open cards follow DPI changes without a restart.
+
 ## v0.3.0
 
 - Configure notifications with `$XDG_CONFIG_HOME/nod/config.ini` or

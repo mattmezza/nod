@@ -1,7 +1,7 @@
 # nod — Pricing and license
 
-Updated: November 25, 2026
-Version: 0.2.0
+Updated: December 16, 2026
+Version: 0.3.1
 
 nod is free and open-source software under the MIT license.
 

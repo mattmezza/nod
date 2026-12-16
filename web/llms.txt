@@ -11,6 +11,6 @@ nod targets X11. The mwm tray applet can read the latest 50 notifications from i
 - [Installation, configuration, themes, DND, and CLI reference](https://matteo.merola.co/nod/docs.html)
 - [Pricing and license](https://matteo.merola.co/nod/pricing.md)
 - [Source repository](https://github.com/mattmezza/nod)
-- [v0.3.0 release](https://github.com/mattmezza/nod/releases/tag/v0.3.0)
+- [v0.3.1 release](https://github.com/mattmezza/nod/releases/tag/v0.3.1)
 
-Documentation updated November 25, 2026. Repository source and installed manual pages are the authoritative implementation reference.
+Documentation updated December 16, 2026. Repository source and installed manual pages are the authoritative implementation reference.
